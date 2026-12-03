@@ -13,6 +13,10 @@
 
 package org.eclipse.jetty.security;
 
+import java.util.Arrays;
+
+import org.eclipse.jetty.http.Syntax;
+import org.eclipse.jetty.util.StringUtil;
 import org.eclipse.jetty.util.security.Constraint;
 
 public class ConstraintMapping
@@ -53,6 +57,9 @@ public class ConstraintMapping
      */
     public void setMethod(String method)
     {
+        if (method != null)
+            checkHttpMethodName(method, "Servlet Constraint HTTP Method");
+
         this._method = method;
     }
 
@@ -77,11 +84,43 @@ public class ConstraintMapping
      */
     public void setMethodOmissions(String[] omissions)
     {
+        if (omissions != null)
+        {
+            for (String omission : omissions)
+                checkHttpMethodName(omission, "Servlet Constraint HTTP Method Omission");
+        }
+
         _methodOmissions = omissions;
     }
 
     public String[] getMethodOmissions()
     {
         return _methodOmissions;
+    }
+
+    public boolean hasMethodOmissions()
+    {
+        return _methodOmissions != null && _methodOmissions.length > 0;
+    }
+
+    private void checkHttpMethodName(String methodName, String msg)
+    {
+        if (StringUtil.isBlank(methodName))
+            throw new IllegalArgumentException("Blank HTTP Method Name: " + msg);
+        if ("*".equals(methodName))
+            throw new IllegalArgumentException("Invalid HTTP Method Name '*': " + msg);
+        Syntax.requireValidRFC2616Token(methodName, msg);
+    }
+
+    @Override
+    public String toString()
+    {
+        return String.format("%s@%x{method=%s,omissions=%s,pathSpec=%s -> %s}",
+            getClass().getSimpleName(),
+            hashCode(),
+            _method,
+            _methodOmissions == null ? null : Arrays.asList(_methodOmissions),
+            _pathSpec,
+            _constraint);
     }
 }

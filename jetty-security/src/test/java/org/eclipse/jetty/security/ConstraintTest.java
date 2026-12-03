@@ -68,12 +68,15 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import static java.nio.charset.StandardCharsets.ISO_8859_1;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.contains;
+import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.in;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.not;
@@ -83,6 +86,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class ConstraintTest
@@ -2114,6 +2118,665 @@ public class ConstraintTest
         assertThat(response, startsWith("HTTP/1.1 200 "));
 
         response = _connector.getResponse("OPTIONS /ctx/some/constraint/info HTTP/1.0\r\n\r\n");
+        assertThat(response, startsWith("HTTP/1.1 403 "));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "*",
+        "  ",
+        "\t",
+        "bogus name"
+    })
+    public void testSetInvalidHttpMethod(String name)
+    {
+        ConstraintMapping mapping = new ConstraintMapping();
+        assertThrows(IllegalArgumentException.class, () -> mapping.setMethod(name));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "*",
+        "  ",
+        "\t",
+        "bogus name"
+    })
+    public void testSetInvalidHttpMethodOmission(String name)
+    {
+        ConstraintMapping mapping = new ConstraintMapping();
+        assertThrows(IllegalArgumentException.class, () -> mapping.setMethodOmissions(new String[]{name}));
+    }
+
+    @Test
+    public void testSetHttpMethodOmissionWithNullEntries()
+    {
+        ConstraintMapping mapping = new ConstraintMapping();
+        String[] names = new String[]{"GET", null, "POST"};
+        assertThrows(IllegalArgumentException.class, () -> mapping.setMethodOmissions(names));
+    }
+
+    public static Stream<Arguments> servletSpecCombinedConstraintExampleCases()
+    {
+        return Stream.of(
+            // Test the Table 13-4 "Security Constraint Table" url-pattern of "/*"
+            Arguments.of("PUT", "/foo", true, true, is(empty()), is(not(UserDataConstraint.Confidential))),
+            Arguments.of("GET", "/foo", false, false, null, null),
+            Arguments.of("POST", "/foo", false, false, null, null),
+            // Test the Table 13-4 "Security Constraint Table" url-pattern of "/acme/wholesale/*"
+            Arguments.of("PUT", "/acme/wholesale/foo", true, false, contains("SALESCLERK"), is(not(UserDataConstraint.Confidential))),
+            Arguments.of("GET", "/acme/wholesale/foo", true, false, containsInAnyOrder("CONTRACTOR", "SALESCLERK"), is(not(UserDataConstraint.Confidential))),
+            Arguments.of("POST", "/acme/wholesale/foo", true, false, contains("CONTRACTOR"), is(UserDataConstraint.Confidential)),
+            // Test the Table 13-4 "Security Constraint Table" url-pattern of "/acme/retail/*"
+            Arguments.of("PUT", "/acme/retail/foo", true, true, is(empty()), is(not(UserDataConstraint.Confidential))),
+            Arguments.of("GET", "/acme/retail/foo", true, false, containsInAnyOrder("CONTRACTOR", "HOMEOWNER"), is(not(UserDataConstraint.Confidential))),
+            Arguments.of("POST", "/acme/retail/foo", true, false, containsInAnyOrder("CONTRACTOR", "HOMEOWNER"), is(not(UserDataConstraint.Confidential)))
+        );
+    }
+
+    /**
+     * Replication of Constraint combination from
+     * <a href="https://jakarta.ee/specifications/servlet/5.0/jakarta-servlet-spec-5.0#combining-constraints">Jakarta Servlet Spec 13.8.1 : Combining Constraints</a>.
+     */
+    @ParameterizedTest
+    @MethodSource("servletSpecCombinedConstraintExampleCases")
+    public void testServletSpecCombinedConstraintsExamples(String httpMethod, String requestPath,
+                                                           boolean expectedIsChecked,
+                                                           boolean expectedForbidden,
+                                                           org.hamcrest.Matcher<Set<String>> rolesMatcher,
+                                                           org.hamcrest.Matcher<UserDataConstraint> dataConstraintMatcher) throws Exception
+    {
+        List<ConstraintMapping> mappings = new ArrayList<>();
+
+        // Note: the path spec `/*` is known to produce the "has uncovered HTTP methods" warning, do not try to fix by changing these constraints.
+
+        /*
+        <security-constraint>
+          <web-resource-collection>
+            <web-resource-name>precluded methods</web-resource-name>
+            <url-pattern>/*</url-pattern>
+            <url-pattern>/acme/wholesale/*</url-pattern>
+            <url-pattern>/acme/retail/*</url-pattern>
+            <http-method-omission>GET</http-method-omission>
+            <http-method-omission>POST</http-method-omission>
+          </web-resource-collection>
+          <auth-constraint/>
+        </security-constraint>
+         */
+        Constraint forbidConstraint = new Constraint();
+        forbidConstraint.setAuthenticate(true);
+        forbidConstraint.setName("forbidden");
+        for (String pathSpec : List.of("/*", "/acme/wholesale/*", "/acme/retail/*"))
+        {
+            ConstraintMapping mapping = new ConstraintMapping();
+            mapping.setPathSpec(pathSpec);
+            mapping.setMethodOmissions(new String[]{"GET", "POST"});
+            mapping.setConstraint(forbidConstraint);
+            mappings.add(mapping);
+        }
+
+        /*
+        <security-constraint>
+          <web-resource-collection>
+            <web-resource-name>wholesale</web-resource-name>
+            <url-pattern>/acme/wholesale/*</url-pattern>
+            <http-method>GET</http-method>
+            <http-method>PUT</http-method>
+          </web-resource-collection>
+          <auth-constraint>
+            <role-name>SALESCLERK</role-name>
+          </auth-constraint>
+        </security-constraint>
+         */
+        Constraint wholesaleConstraint = new Constraint();
+        wholesaleConstraint.setAuthenticate(true);
+        wholesaleConstraint.setRoles(new String[]{"SALESCLERK"});
+        for (String wholesaleMethod : List.of("GET", "PUT"))
+        {
+            ConstraintMapping mapping = new ConstraintMapping();
+            mapping.setPathSpec("/acme/wholesale/*");
+            mapping.setMethod(wholesaleMethod);
+            mapping.setConstraint(wholesaleConstraint);
+            mappings.add(mapping);
+        }
+
+        /*
+        <security-constraint>
+          <web-resource-collection>
+            <web-resource-name>wholesale 2</web-resource-name>
+            <url-pattern>/acme/wholesale/*</url-pattern>
+            <http-method>GET</http-method>
+            <http-method>POST</http-method>
+          </web-resource-collection>
+          <auth-constraint>
+            <role-name>CONTRACTOR</role-name>
+          </auth-constraint>
+          <user-data-constraint>
+            <transport-guarantee>CONFIDENTIAL</transport-guarantee>
+          </user-data-constraint>
+        </security-constraint>
+         */
+        Constraint wholesale2Constraint = new Constraint();
+        wholesale2Constraint.setAuthenticate(true);
+        wholesale2Constraint.setRoles(new String[]{"CONTRACTOR"});
+        wholesale2Constraint.setDataConstraint(Constraint.DC_CONFIDENTIAL);
+        for (String wholesale2Method : List.of("GET", "POST"))
+        {
+            ConstraintMapping mapping = new ConstraintMapping();
+            mapping.setPathSpec("/acme/wholesale/*");
+            mapping.setMethod(wholesale2Method);
+            mapping.setConstraint(wholesale2Constraint);
+            mappings.add(mapping);
+        }
+
+        /*
+        <security-constraint>
+          <web-resource-collection>
+            <web-resource-name>retail</web-resource-name>
+            <url-pattern>/acme/retail/*</url-pattern>
+            <http-method>GET</http-method>
+            <http-method>POST</http-method>
+          </web-resource-collection>
+
+          <auth-constraint>
+            <role-name>CONTRACTOR</role-name>
+            <role-name>HOMEOWNER</role-name>
+          </auth-constraint>
+        </security-constraint>
+         */
+        Constraint retailConstraint = new Constraint();
+        retailConstraint.setAuthenticate(true);
+        retailConstraint.setRoles(new String[]{"CONTRACTOR", "HOMEOWNER"});
+        for (String retailMethod : List.of("GET", "POST"))
+        {
+            ConstraintMapping mapping = new ConstraintMapping();
+            mapping.setPathSpec("/acme/retail/*");
+            mapping.setMethod(retailMethod);
+            mapping.setConstraint(retailConstraint);
+            mappings.add(mapping);
+        }
+
+        Set<String> knownRoles = Set.of("SALESCLERK", "CONTRACTOR", "HOMEOWNER");
+        _security.setConstraintMappings(mappings, knownRoles);
+        _server.start();
+
+        RoleInfo roleInfo = _security.prepareConstraintInfo(requestPath, httpMethod);
+        assertThat(String.format("%s %s roleInfo isChecked", httpMethod, requestPath), roleInfo.isChecked(), is(expectedIsChecked));
+        if (roleInfo.isChecked())
+        {
+            assertThat(String.format("%s %s forbidden", httpMethod, requestPath), roleInfo.isForbidden(), is(expectedForbidden));
+            assertThat(String.format("%s %s roles", httpMethod, requestPath), roleInfo.getRoles(), rolesMatcher);
+            assertThat(String.format("%s %s user data constraint", httpMethod, requestPath), roleInfo.getUserDataConstraint(), dataConstraintMatcher);
+        }
+    }
+
+    public static Stream<Arguments> singleForbiddenMethodOmissionCases()
+    {
+        return Stream.of(
+            // Try some RFC9110 standardized method declarations
+            Arguments.of("GET", "GET", "/test/foo", false),
+            Arguments.of("GET", "PUT", "/test/foo", true),
+            Arguments.of("GET", "POST", "/test/foo", true),
+            Arguments.of("GET", "DELETE", "/test/foo", true),
+            // Try some WebDav methods
+            Arguments.of("PATCH", "PATCH", "/test/foo", false),
+            Arguments.of("PATCH", "PROPPATCH", "/test/foo", true),
+            Arguments.of("PATCH", "ORDERPATCH", "/test/foo", true),
+            Arguments.of("PATCH", "PROPFIND", "/test/foo", true),
+            Arguments.of("PATCH", "MKCOL", "/test/foo", true),
+            Arguments.of("MKCOL", "MKCOL", "/test/foo", false),
+            Arguments.of("PROPPATCH", "PATCH", "/test/foo", true),
+            Arguments.of("PROPPATCH", "ORDERPATCH", "/test/foo", true),
+            Arguments.of("PROPFIND", "PROPFIND", "/test/foo", false),
+            // Try some non-standard method declarations
+            Arguments.of("CorpQuery", "CorpQuery", "/test/foo", false),
+            Arguments.of("CorpQuery", "GET", "/test/foo", true),
+            Arguments.of("CorpQuery", "POST", "/test/foo", true)
+        );
+    }
+
+    /**
+     * Tests forbidden http-method-omission
+     */
+    @ParameterizedTest
+    @MethodSource("singleForbiddenMethodOmissionCases")
+    public void testSingleForbiddenMethodOmissionConstraint(String httpMethodOmission, String requestHttpMethod, String requestPath,
+                                                            boolean expectedForbidden) throws Exception
+    {
+        Constraint forbidConstraint = new Constraint();
+        forbidConstraint.setAuthenticate(true);
+        forbidConstraint.setName("forbid");
+        ConstraintMapping forbiddenMapping = new ConstraintMapping();
+        forbiddenMapping.setPathSpec("/test/*");
+        forbiddenMapping.setMethodOmissions(new String[]{httpMethodOmission});
+        forbiddenMapping.setConstraint(forbidConstraint);
+        _security.setConstraintMappings(List.of(forbiddenMapping));
+        _server.start();
+
+        RoleInfo roleInfo = _security.prepareConstraintInfo(requestPath, requestHttpMethod);
+        boolean constraintIsChecked = expectedForbidden && !httpMethodOmission.equalsIgnoreCase(requestHttpMethod);
+        assertThat(String.format("%s %s roleInfo isChecked", requestHttpMethod, requestPath), roleInfo.isChecked(), is(constraintIsChecked));
+        if (roleInfo.isChecked())
+        {
+            assertThat(String.format("%s %s forbidden", requestHttpMethod, requestPath), roleInfo.isForbidden(), is(expectedForbidden));
+        }
+    }
+
+    public static Stream<Arguments> singleAllowedMethodOmissionCases()
+    {
+        return Stream.of(
+            // Try some RFC9110 standardized method declarations
+            Arguments.of("GET", "GET", "/test/foo", false),
+            Arguments.of("GET", "PUT", "/test/foo", true),
+            Arguments.of("GET", "POST", "/test/foo", true),
+            Arguments.of("GET", "DELETE", "/test/foo", true),
+            // Try some WebDav methods
+            Arguments.of("PATCH", "PATCH", "/test/foo", false),
+            Arguments.of("PATCH", "PROPPATCH", "/test/foo", true),
+            Arguments.of("PATCH", "ORDERPATCH", "/test/foo", true),
+            Arguments.of("PATCH", "PROPFIND", "/test/foo", true),
+            Arguments.of("PATCH", "MKCOL", "/test/foo", true),
+            Arguments.of("MKCOL", "MKCOL", "/test/foo", false),
+            Arguments.of("PROPPATCH", "PATCH", "/test/foo", true),
+            Arguments.of("PROPPATCH", "ORDERPATCH", "/test/foo", true),
+            Arguments.of("PROPFIND", "PROPFIND", "/test/foo", false),
+            // Try some non-standard method declarations
+            Arguments.of("CorpQuery", "CorpQuery", "/test/foo", false),
+            Arguments.of("CorpQuery", "GET", "/test/foo", true),
+            Arguments.of("CorpQuery", "POST", "/test/foo", true)
+        );
+    }
+
+    /**
+     * Tests allowed http-method-omission
+     */
+    @ParameterizedTest
+    @MethodSource("singleAllowedMethodOmissionCases")
+    public void testSingleAllowedMethodOmissionConstraint(String httpMethodOmission, String requestHttpMethod, String requestPath, boolean expectAllowed) throws Exception
+    {
+        Constraint allowConstraint = new Constraint();
+        allowConstraint.setAuthenticate(false);
+        allowConstraint.setName("allowed");
+        ConstraintMapping allowedMapping = new ConstraintMapping();
+        allowedMapping.setPathSpec("/test/*");
+        allowedMapping.setMethodOmissions(new String[]{httpMethodOmission});
+        allowedMapping.setConstraint(allowConstraint);
+        _security.setConstraintMappings(List.of(allowedMapping));
+        _server.start();
+
+        RoleInfo roleInfo = _security.prepareConstraintInfo(requestPath, requestHttpMethod);
+        boolean constraintIsChecked = !expectAllowed && !httpMethodOmission.equalsIgnoreCase(requestHttpMethod);
+        assertThat(String.format("%s %s roleInfo isChecked", requestHttpMethod, requestPath), roleInfo.isChecked(), is(constraintIsChecked));
+        if (roleInfo.isChecked())
+        {
+            assertThat(String.format("%s %s allowed", requestHttpMethod, requestPath), roleInfo.isForbidden(), is(not(expectAllowed)));
+        }
+    }
+
+    public static Stream<Arguments> combinedAllowedForbiddenMethodOmissionConstraintsCases()
+    {
+        return Stream.of(
+            // Neither constraint covers GET
+            Arguments.of("GET", "/test/foo", false),
+            // The forbidden constraint wins
+            Arguments.of("PUT", "/test/foo", true),
+            Arguments.of("POST", "/test/foo", true),
+            Arguments.of("DELETE", "/test/foo", true)
+        );
+    }
+
+    /**
+     * Test of two constraints that have the same path, same http-method-omission, no roles, but different auth-constraint settings.
+     */
+    @ParameterizedTest
+    @MethodSource("combinedAllowedForbiddenMethodOmissionConstraintsCases")
+    public void testCombinedAllowedForbiddenMethodOmissionConstraints(String httpMethod, String requestPath, boolean expectedForbidden) throws Exception
+    {
+        // Note: these two constraints are known to produce the "has uncovered HTTP methods" warning, do not try to fix by changing these constraints.
+        Constraint forbidConstraint = new Constraint();
+        forbidConstraint.setAuthenticate(true);
+        forbidConstraint.setName("forbidden");
+        ConstraintMapping forbiddenMapping = new ConstraintMapping();
+        forbiddenMapping.setPathSpec("/test/*");
+        forbiddenMapping.setMethodOmissions(new String[]{"GET"});
+        forbiddenMapping.setConstraint(forbidConstraint);
+
+        Constraint allowConstraint = new Constraint();
+        allowConstraint.setAuthenticate(false);
+        allowConstraint.setName("allowed");
+        ConstraintMapping allowedMapping = new ConstraintMapping();
+        allowedMapping.setPathSpec("/test/*");
+        allowedMapping.setMethodOmissions(new String[]{"GET"});
+        allowedMapping.setConstraint(allowConstraint);
+
+        // This is the reverse order from testCombinedForbiddenAllowedMethodOmissionConstraints
+        _security.setConstraintMappings(List.of(allowedMapping, forbiddenMapping));
+        _server.start();
+
+        RoleInfo roleInfo = _security.prepareConstraintInfo(requestPath, httpMethod);
+        boolean constraintIsChecked = expectedForbidden && !"GET".equalsIgnoreCase(httpMethod);
+        assertThat(String.format("%s %s roleInfo isChecked", httpMethod, requestPath), roleInfo.isChecked(), is(constraintIsChecked));
+        if (roleInfo.isChecked())
+        {
+            assertThat(String.format("%s %s forbidden", httpMethod, requestPath), roleInfo.isForbidden(), is(expectedForbidden));
+        }
+    }
+
+    /**
+     * Test of two constraints that have the same path, same http-method-omission, no roles, but different auth-constraint settings.
+     */
+    @ParameterizedTest
+    @MethodSource("combinedAllowedForbiddenMethodOmissionConstraintsCases")
+    public void testCombinedForbiddenAllowedMethodOmissionConstraints(String httpMethod, String requestPath, boolean expectedForbidden) throws Exception
+    {
+        // Note: these two constraints are known to produce the "has uncovered HTTP methods" warning, do not try to fix by changing these constraints.
+        Constraint forbidConstraint = new Constraint();
+        forbidConstraint.setAuthenticate(true);
+        forbidConstraint.setName("forbidden");
+        ConstraintMapping forbiddenMapping = new ConstraintMapping();
+        forbiddenMapping.setPathSpec("/test/*");
+        forbiddenMapping.setMethodOmissions(new String[]{"GET"});
+        forbiddenMapping.setConstraint(forbidConstraint);
+
+        Constraint allowConstraint = new Constraint();
+        allowConstraint.setAuthenticate(false);
+        allowConstraint.setName("allowed");
+        ConstraintMapping allowedMapping = new ConstraintMapping();
+        allowedMapping.setPathSpec("/test/*");
+        allowedMapping.setMethodOmissions(new String[]{"GET"});
+        allowedMapping.setConstraint(allowConstraint);
+
+        // This is the reverse order from testCombinedAllowedForbiddenMethodOmissionConstraints
+        _security.setConstraintMappings(List.of(forbiddenMapping, allowedMapping));
+        _server.start();
+
+        RoleInfo roleInfo = _security.prepareConstraintInfo(requestPath, httpMethod);
+        boolean constraintIsChecked = expectedForbidden && !"GET".equalsIgnoreCase(httpMethod);
+        assertThat(String.format("%s %s roleInfo isChecked", httpMethod, requestPath), roleInfo.isChecked(), is(constraintIsChecked));
+        if (roleInfo.isChecked())
+        {
+            assertThat(String.format("%s %s forbidden", httpMethod, requestPath), roleInfo.isForbidden(), is(expectedForbidden));
+        }
+    }
+
+    public static Stream<Arguments> methodOmissionSubstringBypassCases()
+    {
+        return Stream.of(
+            // omitted method, attacker method that is a substring of the omission key
+            Arguments.of("PROPPATCH", "PATCH"),
+            Arguments.of("UNLOCK", "LOCK"),
+            Arguments.of("UNBIND", "BIND"),
+            Arguments.of("REBIND", "BIND"),
+            Arguments.of("UNLINK", "LINK"),
+            Arguments.of("GET", "ET"),
+            Arguments.of("GET", "omission"),
+            Arguments.of("GET", "T.omission")
+        );
+    }
+
+    /**
+     * Request methods that are a substring of an http-method-omission must not be treated as omitted
+     * (ie they must still be covered by the constraint).
+     */
+    @ParameterizedTest
+    @MethodSource("methodOmissionSubstringBypassCases")
+    public void testMethodOmissionSubstringBypass(String omittedMethod, String attackMethod) throws Exception
+    {
+        Constraint adminConstraint = new Constraint();
+        adminConstraint.setAuthenticate(true);
+        adminConstraint.setName("admin omission");
+        adminConstraint.setRoles(new String[]{"administrator"});
+        ConstraintMapping mapping = new ConstraintMapping();
+        mapping.setPathSpec("/secure/*");
+        mapping.setMethodOmissions(new String[]{omittedMethod});
+        mapping.setConstraint(adminConstraint);
+        _security.addConstraintMapping(mapping);
+        _security.setAuthenticator(new BasicAuthenticator());
+        _server.start();
+
+        String response;
+        // The omitted method is not covered by the constraint
+        response = _connector.getResponse(omittedMethod + " /ctx/secure/info HTTP/1.0\r\n\r\n");
+        assertThat(response, startsWith("HTTP/1.1 200 "));
+
+        // Any other method is covered by the constraint
+        response = _connector.getResponse("POST /ctx/secure/info HTTP/1.0\r\n\r\n");
+        assertThat(response, startsWith("HTTP/1.1 401 "));
+
+        // A method that is a substring of the omission must also be covered by the constraint
+        response = _connector.getResponse(attackMethod + " /ctx/secure/info HTTP/1.0\r\n\r\n");
+        assertThat(response, startsWith("HTTP/1.1 401 "));
+
+        response = _connector.getResponse(attackMethod + " /ctx/secure/info HTTP/1.0\r\n" +
+            "Authorization: Basic " + authBase64("admin:password") + "\r\n" +
+            "\r\n");
+        assertThat(response, startsWith("HTTP/1.1 200 "));
+        assertThat(response, containsString("user=admin"));
+    }
+
+    @Test
+    public void testMultipleMethodOmissionSubstringBypass() throws Exception
+    {
+        Constraint adminConstraint = new Constraint();
+        adminConstraint.setAuthenticate(true);
+        adminConstraint.setName("admin omission");
+        adminConstraint.setRoles(new String[]{"administrator"});
+        ConstraintMapping mapping = new ConstraintMapping();
+        mapping.setPathSpec("/secure/*");
+        mapping.setMethodOmissions(new String[]{"GET", "PROPPATCH"});
+        mapping.setConstraint(adminConstraint);
+        _security.addConstraintMapping(mapping);
+        _security.setAuthenticator(new BasicAuthenticator());
+        _server.start();
+
+        String response;
+        response = _connector.getResponse("GET /ctx/secure/info HTTP/1.0\r\n\r\n");
+        assertThat(response, startsWith("HTTP/1.1 200 "));
+        response = _connector.getResponse("PROPPATCH /ctx/secure/info HTTP/1.0\r\n\r\n");
+        assertThat(response, startsWith("HTTP/1.1 200 "));
+
+        for (String method : List.of("PATCH", "GET.PROPPATCH", "T.PROP", "POST", "PUT"))
+        {
+            response = _connector.getResponse(method + " /ctx/secure/info HTTP/1.0\r\n\r\n");
+            assertThat(method, response, startsWith("HTTP/1.1 401 "));
+        }
+    }
+
+    /**
+     * A request method spelled like an internal constraint mapping key ("*" or "&lt;method&gt;.omission")
+     * must not short-cut the combination of the http-method-omission constraints.
+     */
+    @Test
+    public void testRequestMethodNamedLikeAllMethodsKey() throws Exception
+    {
+        ConstraintMapping allMethods = new ConstraintMapping();
+        allMethods.setPathSpec("/star/*");
+        allMethods.setConstraint(_relaxConstraint);
+
+        Constraint adminConstraint = new Constraint();
+        adminConstraint.setAuthenticate(true);
+        adminConstraint.setName("admin");
+        adminConstraint.setRoles(new String[]{"administrator"});
+        ConstraintMapping adminOmitGet = new ConstraintMapping();
+        adminOmitGet.setPathSpec("/star/*");
+        adminOmitGet.setMethodOmissions(new String[]{"GET"});
+        adminOmitGet.setConstraint(adminConstraint);
+
+        _security.addConstraintMapping(allMethods);
+        _security.addConstraintMapping(adminOmitGet);
+        _security.setAuthenticator(new BasicAuthenticator());
+        _server.start();
+
+        String response;
+        response = _connector.getResponse("GET /ctx/star/info HTTP/1.0\r\n\r\n");
+        assertThat(response, startsWith("HTTP/1.1 200 "));
+
+        response = _connector.getResponse("PUT /ctx/star/info HTTP/1.0\r\n\r\n");
+        assertThat(response, startsWith("HTTP/1.1 401 "));
+
+        response = _connector.getResponse("* /ctx/star/info HTTP/1.0\r\n\r\n");
+        assertThat(response, startsWith("HTTP/1.1 401 "));
+
+        response = _connector.getResponse("* /ctx/star/info HTTP/1.0\r\n" +
+            "Authorization: Basic " + authBase64("admin:password") + "\r\n" +
+            "\r\n");
+        assertThat(response, startsWith("HTTP/1.1 200 "));
+        assertThat(response, containsString("user=admin"));
+    }
+
+    @Test
+    public void testRequestMethodNamedLikeMethodOmissionKey() throws Exception
+    {
+        Constraint adminConstraint = new Constraint();
+        adminConstraint.setAuthenticate(true);
+        adminConstraint.setName("admin");
+        adminConstraint.setRoles(new String[]{"administrator"});
+        ConstraintMapping allMethods = new ConstraintMapping();
+        allMethods.setPathSpec("/dotomit/*");
+        allMethods.setConstraint(adminConstraint);
+
+        ConstraintMapping relaxOmitGet = new ConstraintMapping();
+        relaxOmitGet.setPathSpec("/dotomit/*");
+        relaxOmitGet.setMethodOmissions(new String[]{"GET"});
+        relaxOmitGet.setConstraint(_relaxConstraint);
+
+        _security.addConstraintMapping(allMethods);
+        _security.addConstraintMapping(relaxOmitGet);
+        _security.setAuthenticator(new BasicAuthenticator());
+        _server.start();
+
+        String response;
+        response = _connector.getResponse("PUT /ctx/dotomit/info HTTP/1.0\r\n\r\n");
+        assertThat(response, startsWith("HTTP/1.1 401 "));
+
+        response = _connector.getResponse("GET.omission /ctx/dotomit/info HTTP/1.0\r\n\r\n");
+        assertThat(response, startsWith("HTTP/1.1 401 "));
+    }
+
+    public static Stream<Arguments> duplicateMethodOmissionOrders()
+    {
+        return Stream.of(
+            Arguments.of(true),
+            Arguments.of(false)
+        );
+    }
+
+    /**
+     * Two constraints with the same path and the same http-method-omission must be combined,
+     * regardless of their declaration order, so the forbidden constraint is not overridden.
+     */
+    @ParameterizedTest
+    @MethodSource("duplicateMethodOmissionOrders")
+    public void testDuplicateMethodOmissionConstraintsCombined(boolean forbiddenFirst) throws Exception
+    {
+        ConstraintMapping forbidOmitGet = new ConstraintMapping();
+        forbidOmitGet.setPathSpec("/dup/*");
+        forbidOmitGet.setMethodOmissions(new String[]{"GET"});
+        forbidOmitGet.setConstraint(_forbidConstraint);
+
+        ConstraintMapping relaxOmitGet = new ConstraintMapping();
+        relaxOmitGet.setPathSpec("/dup/*");
+        relaxOmitGet.setMethodOmissions(new String[]{"GET"});
+        relaxOmitGet.setConstraint(_relaxConstraint);
+
+        if (forbiddenFirst)
+        {
+            _security.addConstraintMapping(forbidOmitGet);
+            _security.addConstraintMapping(relaxOmitGet);
+        }
+        else
+        {
+            _security.addConstraintMapping(relaxOmitGet);
+            _security.addConstraintMapping(forbidOmitGet);
+        }
+        _security.setAuthenticator(new BasicAuthenticator());
+        _server.start();
+
+        String response;
+        response = _connector.getResponse("GET /ctx/dup/info HTTP/1.0\r\n\r\n");
+        assertThat(response, startsWith("HTTP/1.1 200 "));
+
+        response = _connector.getResponse("POST /ctx/dup/info HTTP/1.0\r\n\r\n");
+        assertThat(response, startsWith("HTTP/1.1 403 "));
+
+        response = _connector.getResponse("POST /ctx/dup/info HTTP/1.0\r\n" +
+            "Authorization: Basic " + authBase64("admin:password") + "\r\n" +
+            "\r\n");
+        assertThat(response, startsWith("HTTP/1.1 403 "));
+    }
+
+    @Test
+    public void testDuplicateMethodOmissionConstraintsCombinedWhenStarted() throws Exception
+    {
+        _security.setAuthenticator(new BasicAuthenticator());
+        _server.start();
+
+        ConstraintMapping forbidOmitGet = new ConstraintMapping();
+        forbidOmitGet.setPathSpec("/dup/*");
+        forbidOmitGet.setMethodOmissions(new String[]{"GET"});
+        forbidOmitGet.setConstraint(_forbidConstraint);
+        _security.addConstraintMapping(forbidOmitGet);
+
+        String response;
+        response = _connector.getResponse("POST /ctx/dup/info HTTP/1.0\r\n\r\n");
+        assertThat(response, startsWith("HTTP/1.1 403 "));
+
+        ConstraintMapping relaxOmitGet = new ConstraintMapping();
+        relaxOmitGet.setPathSpec("/dup/*");
+        relaxOmitGet.setMethodOmissions(new String[]{"GET"});
+        relaxOmitGet.setConstraint(_relaxConstraint);
+        _security.addConstraintMapping(relaxOmitGet);
+
+        response = _connector.getResponse("POST /ctx/dup/info HTTP/1.0\r\n\r\n");
+        assertThat(response, startsWith("HTTP/1.1 403 "));
+        response = _connector.getResponse("GET /ctx/dup/info HTTP/1.0\r\n\r\n");
+        assertThat(response, startsWith("HTTP/1.1 200 "));
+    }
+
+    /**
+     * A forbidden http-method-omission constraint that is combined (at request time) with a constraint
+     * for all methods of the same path must still forbid the non-omitted methods, whatever the declaration order.
+     */
+    @ParameterizedTest
+    @MethodSource("duplicateMethodOmissionOrders")
+    public void testForbiddenMethodOmissionCombinedWithAllMethodsConstraint(boolean forbiddenFirst) throws Exception
+    {
+        ConstraintMapping forbidOmitGet = new ConstraintMapping();
+        forbidOmitGet.setPathSpec("/combined/*");
+        forbidOmitGet.setMethodOmissions(new String[]{"GET"});
+        forbidOmitGet.setConstraint(_forbidConstraint);
+
+        ConstraintMapping adminAllMethods = new ConstraintMapping();
+        adminAllMethods.setPathSpec("/combined/*");
+        adminAllMethods.setConstraint(_authAdminConstraint);
+
+        if (forbiddenFirst)
+        {
+            _security.addConstraintMapping(forbidOmitGet);
+            _security.addConstraintMapping(adminAllMethods);
+        }
+        else
+        {
+            _security.addConstraintMapping(adminAllMethods);
+            _security.addConstraintMapping(forbidOmitGet);
+        }
+        _security.setAuthenticator(new BasicAuthenticator());
+        _server.start();
+
+        String response;
+        // GET is omitted from the forbidden constraint, only the admin constraint applies
+        response = _connector.getResponse("GET /ctx/combined/info HTTP/1.0\r\n\r\n");
+        assertThat(response, startsWith("HTTP/1.1 401 "));
+        response = _connector.getResponse("GET /ctx/combined/info HTTP/1.0\r\n" +
+            "Authorization: Basic " + authBase64("admin:password") + "\r\n" +
+            "\r\n");
+        assertThat(response, startsWith("HTTP/1.1 200 "));
+
+        // Any other method is forbidden, even for the admin
+        response = _connector.getResponse("POST /ctx/combined/info HTTP/1.0\r\n\r\n");
+        assertThat(response, startsWith("HTTP/1.1 403 "));
+        response = _connector.getResponse("POST /ctx/combined/info HTTP/1.0\r\n" +
+            "Authorization: Basic " + authBase64("admin:password") + "\r\n" +
+            "\r\n");
         assertThat(response, startsWith("HTTP/1.1 403 "));
     }
 
