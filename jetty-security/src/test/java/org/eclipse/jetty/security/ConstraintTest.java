@@ -70,6 +70,7 @@ import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import static java.nio.charset.StandardCharsets.ISO_8859_1;
+import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsString;
@@ -952,20 +953,15 @@ public class ConstraintTest
     private String digest(String nonce, String username, String password, String uri, String nc) throws Exception
     {
         MessageDigest md = MessageDigest.getInstance("MD5");
-        byte[] ha1;
-        // calc A1 digest
-        md.update(username.getBytes(ISO_8859_1));
-        md.update((byte)':');
-        md.update("TestRealm".getBytes(ISO_8859_1));
-        md.update((byte)':');
-        md.update(password.getBytes(ISO_8859_1));
-        ha1 = md.digest();
-        // calc A2 digest
-        md.reset();
-        md.update("GET".getBytes(ISO_8859_1));
-        md.update((byte)':');
-        md.update(uri.getBytes(ISO_8859_1));
-        byte[] ha2 = md.digest();
+
+        // Calculate A1 digest.
+        // The hash inputs must be encoded with UTF-8, see DigestAuthenticator.
+        String a1 = username + ":TestRealm:" + password;
+        byte[] ha1 = md.digest(a1.getBytes(UTF_8));
+
+        // Calculate A2 digest.
+        String a2 = "GET:" + uri;
+        byte[] ha2 = md.digest(a2.getBytes(UTF_8));
 
         // calc digest
         // request-digest = <"> < KD ( H(A1), unq(nonce-value) ":"
@@ -974,18 +970,9 @@ public class ConstraintTest
         // request-digest = <"> < KD ( H(A1), unq(nonce-value) ":" H(A2)
         // ) > <">
 
-        md.update(TypeUtil.toString(ha1, 16).getBytes(ISO_8859_1));
-        md.update((byte)':');
-        md.update(nonce.getBytes(ISO_8859_1));
-        md.update((byte)':');
-        md.update(nc.getBytes(ISO_8859_1));
-        md.update((byte)':');
-        md.update(CNONCE.getBytes(ISO_8859_1));
-        md.update((byte)':');
-        md.update("auth".getBytes(ISO_8859_1));
-        md.update((byte)':');
-        md.update(TypeUtil.toString(ha2, 16).getBytes(ISO_8859_1));
-        byte[] digest = md.digest();
+        String a3 = TypeUtil.toString(ha1, 16) + ":" + nonce + ":" + nc + ":" +
+            CNONCE + ":auth:" + TypeUtil.toString(ha2, 16);
+        byte[] digest = md.digest(a3.getBytes(UTF_8));
 
         // check digest
         return TypeUtil.toString(digest, 16);
