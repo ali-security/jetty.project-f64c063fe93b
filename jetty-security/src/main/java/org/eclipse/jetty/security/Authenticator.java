@@ -132,6 +132,16 @@ public interface Authenticator
          *         session never timeout after authentication.
          */
         int getSessionMaxInactiveIntervalOnAuthentication();
+
+        /**
+         * @return true if the credentials used to authenticate a user should be persisted
+         * (in cleartext) with the session authentication when the session is serialized.
+         * Defaults to false.
+         */
+        default boolean isPersistAuthenticationCredentials()
+        {
+            return false;
+        }
     }
 
     /**

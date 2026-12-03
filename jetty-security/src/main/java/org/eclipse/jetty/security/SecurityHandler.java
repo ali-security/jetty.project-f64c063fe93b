@@ -70,6 +70,7 @@ public abstract class SecurityHandler extends HandlerWrapper implements Authenti
     private IdentityService _identityService;
     private boolean _renewSessionOnAuthentication = true;
     private int _sessionMaxInactiveIntervalOnAuthentication = 0;
+    private boolean _persistAuthenticationCredentials;
 
     static
     {
@@ -467,6 +468,29 @@ public abstract class SecurityHandler extends HandlerWrapper implements Authenti
     public void setSessionMaxInactiveIntervalOnAuthentication(int seconds)
     {
         _sessionMaxInactiveIntervalOnAuthentication = seconds;
+    }
+
+    /**
+     * @see org.eclipse.jetty.security.Authenticator.AuthConfiguration#isPersistAuthenticationCredentials()
+     */
+    @Override
+    public boolean isPersistAuthenticationCredentials()
+    {
+        return _persistAuthenticationCredentials;
+    }
+
+    /**
+     * Set whether the credentials used to authenticate a user are persisted with the
+     * session authentication when the session is serialized.
+     *
+     * @param persistAuthenticationCredentials true to persist the authentication credentials with the session
+     * @throws IllegalStateException if the SecurityHandler is started
+     */
+    public void setPersistAuthenticationCredentials(boolean persistAuthenticationCredentials)
+    {
+        if (isStarted())
+            throw new IllegalStateException("Started");
+        _persistAuthenticationCredentials = persistAuthenticationCredentials;
     }
 
     /*

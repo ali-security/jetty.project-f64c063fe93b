@@ -131,7 +131,7 @@ public abstract class AbstractLoginService extends ContainerLifeCycle implements
             return fresh.authenticate(((UserPrincipal)user.getUserPrincipal()));
         }
 
-        throw new IllegalStateException("UserPrincipal not known"); //can't validate
+        return false; //unable to validate credentials without a UserPrincipal
     }
 
     @Override

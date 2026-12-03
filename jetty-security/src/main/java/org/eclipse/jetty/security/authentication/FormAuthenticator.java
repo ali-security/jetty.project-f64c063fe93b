@@ -175,7 +175,7 @@ public class FormAuthenticator extends LoginAuthenticator
         {
 
             HttpSession session = ((HttpServletRequest)request).getSession(true);
-            Authentication cached = new SessionAuthentication(getAuthMethod(), user, password);
+            Authentication cached = newSessionAuthentication(getAuthMethod(), user, password);
             session.setAttribute(SessionAuthentication.__J_AUTHENTICATED, cached);
         }
         return user;
@@ -317,10 +317,11 @@ public class FormAuthenticator extends LoginAuthenticator
             Authentication authentication = session == null ? null : (Authentication)session.getAttribute(SessionAuthentication.__J_AUTHENTICATED);
             if (authentication != null)
             {
-                // Has authentication been revoked?
-                if (authentication instanceof Authentication.User &&
+                // Has authentication been revoked, or could it not be restored from the session store?
+                if ((authentication instanceof SessionAuthentication && !((SessionAuthentication)authentication).hasUserIdentity()) ||
+                    (authentication instanceof Authentication.User &&
                     _loginService != null &&
-                    !_loginService.validate(((Authentication.User)authentication).getUserIdentity()))
+                    !_loginService.validate(((Authentication.User)authentication).getUserIdentity())))
                 {
                     LOG.debug("auth revoked {}", authentication);
                     session.removeAttribute(SessionAuthentication.__J_AUTHENTICATED);

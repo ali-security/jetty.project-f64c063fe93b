@@ -69,6 +69,16 @@ public class DefaultUserIdentity implements UserIdentity
         return false;
     }
 
+    /**
+     * @return a copy of the roles of this user identity
+     */
+    public String[] getRoles()
+    {
+        if (_roles == null)
+            return new String[0];
+        return _roles.clone();
+    }
+
     @Override
     public String toString()
     {
